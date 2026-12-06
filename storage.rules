@@ -1,0 +1,22 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isGuruBK() {
+      return request.auth != null &&
+        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'guru_bk' &&
+        (!firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.keys().hasAny(['aktif']) ||
+          firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.aktif == true);
+    }
+
+    // Lampiran bukti kasus pelanggaran — rahasia, hanya Guru BK
+    match /cases/{caseId}/{fileName} {
+      allow read: if isGuruBK();
+      allow create, update: if isGuruBK()
+        && request.resource.size < 10 * 1024 * 1024 // maks 10MB per file
+        && request.resource.contentType.matches('image/.*|application/pdf');
+      allow delete: if isGuruBK();
+    }
+  }
+}

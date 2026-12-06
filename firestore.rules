@@ -1,0 +1,450 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper: ambil dokumen profil user yang sedang login
+    function userProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isGuruBK() {
+      return isSignedIn()
+        && userProfile().role == 'guru_bk'
+        && (!userProfile().keys().hasAny(['aktif']) || userProfile().aktif == true);
+    }
+
+    function isWaliKelas() {
+      return isSignedIn()
+        && userProfile().role == 'wali_kelas'
+        && (!userProfile().keys().hasAny(['aktif']) || userProfile().aktif == true);
+    }
+
+    function academicSettings() {
+      return exists(/databases/$(database)/documents/school_settings/academic_year)
+        ? get(/databases/$(database)/documents/school_settings/academic_year).data
+        : {'activeYear': '', 'draftYear': '', 'rosterVersion': 0};
+    }
+    function nextAcademicSettings() {
+      return getAfter(/databases/$(database)/documents/school_settings/academic_year).data;
+    }
+    function rosterBumped() {
+      return nextAcademicSettings().rosterVersion == academicSettings().get('rosterVersion', 0) + 1;
+    }
+    function rosterPreservedOrBumped() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'nama', 'nisn', 'kelas', 'status', 'tahunAjaran', 'riwayatKelas', 'tahunLulus'
+      ]) || rosterBumped();
+    }
+    function validYearLabel(label) {
+      return label is string && label.matches('^[0-9]{4}/[0-9]{4}$');
+    }
+    function yearAfter(label) {
+      return getAfter(/databases/$(database)/documents/academic_years/$(label.split('/')[0])).data;
+    }
+    function validAcademicSettings() {
+      let data = request.resource.data;
+      let before = academicSettings();
+      return data.keys().hasOnly(['activeYear', 'draftYear', 'rosterVersion', 'diperbaruiPada', 'diperbaruiOleh'])
+        && data.rosterVersion is int && data.rosterVersion >= 0
+        && data.rosterVersion >= before.get('rosterVersion', 0)
+        && data.rosterVersion <= before.get('rosterVersion', 0) + 1
+        && (data.activeYear == '' || validYearLabel(data.activeYear))
+        && (data.draftYear == '' || (validYearLabel(data.draftYear)
+          && yearAfter(data.draftYear).status == 'persiapan'
+          && yearAfter(data.draftYear).sourceYear == data.activeYear))
+        && (data.activeYear == before.activeYear || (
+          data.activeYear != '' && yearAfter(data.activeYear).status == 'aktif'
+          && (before.activeYear == '' || (yearAfter(before.activeYear).status == 'arsip'
+            && yearAfter(data.activeYear).sourceYear == before.activeYear))));
+    }
+    function waliRosterSettingsOnly() {
+      let before = academicSettings();
+      return request.resource.data.activeYear == before.activeYear
+        && request.resource.data.draftYear == before.draftYear
+        && request.resource.data.rosterVersion == before.get('rosterVersion', 0) + 1;
+    }
+    function lifecycleTransitionAllowed() {
+      let before = academicSettings();
+      let after = nextAcademicSettings();
+      let data = request.resource.data;
+      return after.activeYear != before.activeYear
+        && resource.data.get('status', 'aktif') in ['aktif', 'pendaftaran']
+        && data.get('status', 'aktif') in ['aktif', 'lulus', 'pindah', 'keluar']
+        && data.get('tahunAjaran', '') in [before.activeYear, after.activeYear]
+        && data.get('poinPelanggaran', 0) == resource.data.get('poinPelanggaran', 0);
+    }
+
+    function preservesStudentLifecycle() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'status', 'tahunAjaran', 'riwayatKelas', 'tahunLulus'
+      ]);
+    }
+
+    function isActivePupil(studentId) {
+      let student = get(/databases/$(database)/documents/students/$(studentId)).data;
+      return !student.keys().hasAny(['status']) || student.status == 'aktif';
+    }
+
+    function isValidPublicResponse(roomId, responseId) {
+      let data = request.resource.data;
+      let room = get(/databases/$(database)/documents/assessment_rooms/$(roomId)).data;
+      let publicRoom = get(/databases/$(database)/documents/public_assessment_rooms/$(roomId)).data;
+      return room.status == 'terbuka' && publicRoom.status == 'terbuka'
+        && data.keys().hasOnly(['studentId', 'nisn', 'namaSiswa', 'kelas', 'jawaban', 'dibuatPada', 'schemaVersion'])
+        && data.schemaVersion == 2
+        && responseId == data.nisn && responseId == data.studentId
+        && room.participantLookup[data.nisn].nama.lower() == data.namaSiswa.lower()
+        && room.participantLookup[data.nisn].kelas.lower() == data.kelas.lower()
+        && data.dibuatPada == request.time
+        && data.jawaban is map
+        && (room.answerConfig.type == 'peer_nomination'
+          ? validPeerAnswers(room, data)
+          : data.jawaban.keys().toSet() == room.answerKeys.toSet()
+            && data.jawaban.size() > 0
+            && data.jawaban.values().hasOnly(room.answerConfig.type == 'scale_5' ? ['1','2','3','4','5'] : ['ya','tidak']));
+    }
+
+    function validPeerAnswers(room, data) {
+      let answers = data.jawaban;
+      return answers.keys().hasOnly(['choices', 'reasons'])
+        && answers.choices is map && answers.reasons is map
+        && answers.choices.keys().toSet() == room.answerKeys.toSet()
+        && answers.choices.size() > 0
+        && answers.choices.values().hasOnly(room.participantNames)
+        && !answers.choices.values().hasAny([data.namaSiswa.lower()])
+        && answers.reasons.keys().hasAll(room.reasonKeys)
+        && answers.reasons.keys().hasOnly(room.reasonKeys)
+        && !answers.reasons.values().hasAny([''])
+        && answers.reasons.values().join('').size() <= 500 * answers.reasons.size();
+    }
+
+    // === users: akun Guru BK & Wali Kelas ===
+    // Hanya Guru BK yang boleh membuat/mengubah akun (termasuk akun wali kelas).
+    // Setiap user boleh membaca profilnya sendiri; Guru BK boleh baca semua.
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isGuruBK());
+      allow write: if isGuruBK();
+    }
+
+    // Free-plan administration: every roster mutation shares a versioned settings
+    // document, making browser transactions detect concurrent additions/deletions.
+    match /school_settings/{settingId} {
+      allow get: if settingId == 'academic_year' && (isGuruBK() || isWaliKelas());
+      allow list: if isGuruBK();
+      allow create, update: if settingId == 'academic_year' && validAcademicSettings()
+        && (isGuruBK() || (isWaliKelas() && waliRosterSettingsOnly()));
+      allow delete: if false;
+    }
+    match /academic_years/{yearId} {
+      allow read: if isGuruBK();
+      allow create, update: if isGuruBK()
+        && request.resource.data.label.split('/')[0] == yearId
+        && validYearLabel(request.resource.data.label)
+        && (!exists(/databases/$(database)/documents/academic_years/$(yearId)) || resource.data.status != 'arsip')
+        && ((request.resource.data.status == 'persiapan'
+            && nextAcademicSettings().draftYear == request.resource.data.label
+            && nextAcademicSettings().activeYear == request.resource.data.sourceYear)
+          || (request.resource.data.status == 'aktif'
+            && nextAcademicSettings().activeYear == request.resource.data.label)
+          || (request.resource.data.status == 'arsip'
+            && academicSettings().activeYear == request.resource.data.label
+            && nextAcademicSettings().activeYear != request.resource.data.label));
+      allow delete: if false;
+    }
+
+    // === students: data induk siswa ===
+    // Guru BK: akses penuh (baca/tulis semua field, termasuk poin & tanda).
+    // Wali kelas: HANYA boleh baca, dan HANYA field ringkasan (bukan detail kasus) —
+    // detail kasus disimpan terpisah di koleksi `cases`, bukan di sini, sehingga
+    // wali kelas otomatis tidak pernah melihat detail meski baca dokumen siswa.
+    match /students/{studentId} {
+      allow read: if isGuruBK() ||
+        (isWaliKelas() && resource.data.kelas == userProfile().kelasAmpu);
+      allow delete: if isGuruBK() && rosterBumped();
+      allow create: if isGuruBK() && rosterBumped()
+        && ((request.resource.data.get('status', 'aktif') == 'aktif'
+            && request.resource.data.get('tahunAjaran', '') == nextAcademicSettings().activeYear)
+          || (request.resource.data.status == 'pendaftaran'
+            && nextAcademicSettings().draftYear != ''
+            && request.resource.data.tahunAjaran == nextAcademicSettings().draftYear));
+      allow update: if (isGuruBK() && rosterPreservedOrBumped()
+          && (preservesStudentLifecycle() || lifecycleTransitionAllowed())) ||
+        (isWaliKelas()
+          && resource.data.kelas == userProfile().kelasAmpu
+          && rosterPreservedOrBumped()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'nama', 'nisn', 'kelas', 'jenisKelamin',
+            'nomorTeleponSiswa', 'namaOrangTua', 'hubunganOrangTua',
+            'nomorTeleponOrangTua', 'dataKontakDiperbaruiPada', 'dataKontakDiperbaruiOleh'
+          ])
+          && request.resource.data.nama is string
+          && request.resource.data.nama.size() >= 2
+          && request.resource.data.nama.size() <= 150
+          && request.resource.data.nisn is string
+          && request.resource.data.nisn.size() <= 20
+          && request.resource.data.kelas is string
+          && request.resource.data.kelas.size() <= 50
+          && request.resource.data.jenisKelamin in ['', 'L', 'P']
+          && request.resource.data.nomorTeleponSiswa is string
+          && request.resource.data.nomorTeleponSiswa.size() <= 20
+          && request.resource.data.namaOrangTua is string
+          && request.resource.data.namaOrangTua.size() <= 150
+          && request.resource.data.hubunganOrangTua in ['Orang tua', 'Ayah', 'Ibu', 'Wali', 'Saudara']
+          && request.resource.data.nomorTeleponOrangTua is string
+          && request.resource.data.nomorTeleponOrangTua.size() <= 20
+          && request.resource.data.dataKontakDiperbaruiOleh == request.auth.uid
+          && request.resource.data.dataKontakDiperbaruiPada == request.time);
+    }
+
+    // Salinan surat hanya untuk Guru BK; tidak mengubah data/status siswa.
+    // Immutable agar identitas dan isi arsip tidak berubah setelah disimpan.
+    match /student_letters/{letterId} {
+      allow read: if isGuruBK();
+      allow create: if isGuruBK()
+        && request.resource.data.keys().hasOnly([
+          'studentId', 'type', 'form', 'namaSiswa', 'kelas', 'templateVersion', 'dibuatOleh', 'dibuatPada'
+        ])
+        && request.resource.data.studentId is string
+        && exists(/databases/$(database)/documents/students/$(request.resource.data.studentId))
+        && request.resource.data.type in ['panggilan', 'wajib_lapor', 'pengunduran', 'pengembalian']
+        && request.resource.data.form is map
+        && request.resource.data.namaSiswa == request.resource.data.form.namaSiswa
+        && request.resource.data.kelas == request.resource.data.form.kelas
+        && request.resource.data.templateVersion == 1
+        && request.resource.data.dibuatOleh == request.auth.uid
+        && request.resource.data.dibuatPada == request.time;
+      allow update, delete: if false;
+    }
+
+    // === akpd_templates & assessment_rooms: hanya Guru BK yang kelola ===
+    match /akpd_templates/{templateId} {
+      allow read, write: if isGuruBK();
+    }
+
+    match /assessment_rooms/{roomId} {
+      // Dokumen internal room hanya dapat dibaca dan dikelola Guru BK.
+      // Metadata yang memang publik disimpan terpisah di `public_assessment_rooms`.
+      allow read, write: if isGuruBK();
+
+      match /responses/{responseId} {
+        allow create: if isValidPublicResponse(roomId, responseId);
+        allow read, update, delete: if isGuruBK();
+      }
+    }
+
+    // Room terbuka masih memuat daftar nama/NISN peserta; risiko privasi ini
+    // tercatat sebagai keputusan yang ditunda (lihat README).
+    match /public_assessment_rooms/{roomId} {
+      allow read: if true;
+      allow write: if isGuruBK();
+    }
+
+    // === violation_categories: kategori pelanggaran custom milik Guru BK ===
+    match /violation_categories/{categoryId} {
+      allow read, write: if isGuruBK();
+    }
+
+    // === cases: detail kasus pelanggaran — RAHASIA, hanya Guru BK ===
+    // Wali kelas TIDAK diberi akses baca sama sekali ke koleksi ini.
+    // Ringkasan (total poin) mereka lihat lewat field `poinPelanggaran` di `students`.
+    match /cases/{caseId} {
+      allow read, write: if isGuruBK();
+    }
+
+    // Pencatatan cepat keterlambatan. Wali kelas terbatas pada kelas ampuhnya.
+    match /lateness_records/{recordId} {
+      allow get: if isWaliKelas() && get(/databases/$(database)/documents/students/$(recordId.split('_')[0])).data.kelas == userProfile().kelasAmpu;
+      allow read: if isGuruBK() ||
+        (isWaliKelas() && resource.data.kelas == userProfile().kelasAmpu);
+      allow create: if (isGuruBK() || isWaliKelas())
+        && request.resource.data.keys().hasOnly([
+          'studentId', 'namaSiswa', 'nisn', 'kelas', 'tahunAjaran', 'tanggal', 'waktu',
+          'keterangan', 'dicatatOleh', 'namaPencatat', 'dibuatPada'
+        ])
+        && request.resource.data.dicatatOleh == request.auth.uid
+        && isActivePupil(request.resource.data.studentId)
+        && recordId == request.resource.data.studentId + '_' + request.resource.data.tanggal
+        && request.resource.data.dibuatPada == request.time
+        && request.resource.data.studentId is string
+        && exists(/databases/$(database)/documents/students/$(request.resource.data.studentId))
+        && get(/databases/$(database)/documents/students/$(request.resource.data.studentId)).data.nama == request.resource.data.namaSiswa
+        && get(/databases/$(database)/documents/students/$(request.resource.data.studentId)).data.kelas == request.resource.data.kelas
+        && (isGuruBK() || request.resource.data.kelas == userProfile().kelasAmpu)
+        && request.resource.data.tanggal is string
+        && request.resource.data.tanggal.size() == 10
+        && request.resource.data.waktu is string
+        && request.resource.data.waktu.size() == 5
+        && request.resource.data.keterangan is string
+        && request.resource.data.keterangan.size() <= 500;
+      allow delete: if isGuruBK() ||
+        (isWaliKelas() && resource.data.kelas == userProfile().kelasAmpu);
+      allow update: if false;
+    }
+
+    // Laporan awal wali kelas. Belum menjadi kasus dan belum menambah poin.
+    match /violation_reports/{reportId} {
+      allow create: if isWaliKelas()
+        && request.resource.data.keys().hasOnly([
+          'studentId', 'namaSiswa', 'nisn', 'kelas', 'tahunAjaran', 'kategori', 'tanggal',
+          'lokasi', 'kronologi', 'tindakanAwal', 'status', 'dilaporkanOleh',
+          'namaPelapor', 'dibuatPada'
+        ])
+        && request.resource.data.dilaporkanOleh == request.auth.uid
+        && isActivePupil(request.resource.data.studentId)
+        && request.resource.data.namaPelapor == userProfile().nama
+        && request.resource.data.kelas == userProfile().kelasAmpu
+        && exists(/databases/$(database)/documents/students/$(request.resource.data.studentId))
+        && get(/databases/$(database)/documents/students/$(request.resource.data.studentId)).data.kelas == userProfile().kelasAmpu
+        && get(/databases/$(database)/documents/students/$(request.resource.data.studentId)).data.nama == request.resource.data.namaSiswa
+        && request.resource.data.status == 'dikirim'
+        && request.resource.data.studentId is string
+        && request.resource.data.namaSiswa is string
+        && request.resource.data.kategori is string
+        && request.resource.data.tanggal is string
+        && request.resource.data.lokasi is string
+        && request.resource.data.lokasi.size() <= 250
+        && request.resource.data.kronologi is string
+        && request.resource.data.kronologi.size() >= 10
+        && request.resource.data.kronologi.size() <= 1500
+        && request.resource.data.tindakanAwal is string
+        && request.resource.data.tindakanAwal.size() <= 750
+        && request.resource.data.dibuatPada == request.time;
+      allow read: if isGuruBK() ||
+        (isWaliKelas() && resource.data.dilaporkanOleh == request.auth.uid);
+      allow update, delete: if isGuruBK();
+    }
+
+    // === counseling_sessions: catatan sesi konseling rahasia ===
+    match /counseling_sessions/{sessionId} {
+      allow read, write: if isGuruBK();
+    }
+
+    // Pengajuan konseling publik hanya dapat dibuat dengan struktur terbatas.
+    // Setelah terkirim, hanya Guru BK yang dapat membaca atau mengubahnya.
+    match /counseling_requests/{requestId} {
+      allow create: if request.resource.data.keys().hasOnly([
+          'nama', 'nisn', 'kelas', 'topik', 'ceritaSingkat', 'caraDihubungi',
+          'waktuPilihan', 'prioritasSiswa', 'persetujuanPrivasi', 'status',
+          'studentId', 'dibuatPada'
+        ])
+        && request.resource.data.nama is string
+        && request.resource.data.nama.size() >= 2
+        && request.resource.data.nama.size() <= 150
+        && request.resource.data.nisn is string
+        && request.resource.data.nisn.size() >= 5
+        && request.resource.data.nisn.size() <= 20
+        && request.resource.data.kelas is string
+        && request.resource.data.kelas.size() >= 2
+        && request.resource.data.kelas.size() <= 50
+        && request.resource.data.topik is string
+        && request.resource.data.ceritaSingkat is string
+        && request.resource.data.ceritaSingkat.size() <= 1000
+        && request.resource.data.caraDihubungi is string
+        && request.resource.data.caraDihubungi.size() >= 2
+        && request.resource.data.caraDihubungi.size() <= 250
+        && request.resource.data.waktuPilihan is string
+        && request.resource.data.waktuPilihan.size() <= 150
+        && request.resource.data.prioritasSiswa in ['normal', 'segera', 'darurat']
+        && request.resource.data.persetujuanPrivasi == true
+        && request.resource.data.status == 'diajukan'
+        && request.resource.data.studentId == ''
+        && request.resource.data.dibuatPada == request.time;
+      allow read, update, delete: if isGuruBK();
+    }
+
+    // Ringkasan tanpa catatan rahasia untuk Wali Kelas disimpan terpisah.
+    match /counseling_session_summaries/{sessionId} {
+      allow read: if isGuruBK() ||
+        (isWaliKelas() && resource.data.kelas == userProfile().kelasAmpu);
+      allow write: if isGuruBK();
+    }
+
+    function validAnnualReportForm(form) {
+      return form is map
+        && form.keys().hasOnly(['year','start','end','school','author','authorNip','principal','principalNip','place','issueDate','permasalahan','layanan','hasil','kendala','rencana'])
+        && validYearLabel(form.year)
+        && form.start is string && form.start.size() == 10
+        && form.end is string && form.end.size() == 10
+        && form.issueDate is string && form.issueDate.size() == 10
+        && form.school is string && form.school.size() <= 150
+        && form.author is string && form.author.size() <= 150
+        && form.authorNip is string && form.authorNip.size() <= 30
+        && form.principal is string && form.principal.size() <= 150
+        && form.principalNip is string && form.principalNip.size() <= 30
+        && form.place is string && form.place.size() <= 150
+        && form.permasalahan is string && form.permasalahan.size() <= 5000
+        && form.layanan is string && form.layanan.size() <= 5000
+        && form.hasil is string && form.hasil.size() <= 5000
+        && form.kendala is string && form.kendala.size() <= 5000
+        && form.rencana is string && form.rencana.size() <= 5000;
+    }
+    match /annual_report_drafts/{yearId} {
+      allow read: if isGuruBK();
+      allow create, update: if isGuruBK()
+        && request.resource.data.keys().hasOnly(['schemaVersion','form','revision','diperbaruiPada','diperbaruiOleh'])
+        && request.resource.data.schemaVersion == 1
+        && validAnnualReportForm(request.resource.data.form)
+        && request.resource.data.form.year.split('/')[0] == yearId
+        && request.resource.data.revision is int
+        && request.resource.data.revision == (exists(/databases/$(database)/documents/annual_report_drafts/$(yearId)) ? resource.data.revision + 1 : 1)
+        && request.resource.data.diperbaruiPada == request.time
+        && request.resource.data.diperbaruiOleh == request.auth.uid;
+      allow delete: if false;
+    }
+    match /annual_report_sequences/{yearId} {
+      allow read: if isGuruBK();
+      allow create, update: if isGuruBK()
+        && request.resource.data.keys().hasOnly(['year','version','lastReportId'])
+        && validYearLabel(request.resource.data.year)
+        && request.resource.data.year.split('/')[0] == yearId
+        && request.resource.data.version is int
+        && request.resource.data.version == (exists(/databases/$(database)/documents/annual_report_sequences/$(yearId)) ? resource.data.version + 1 : 1)
+        && getAfter(/databases/$(database)/documents/annual_bk_reports/$(request.resource.data.lastReportId)).data.year == request.resource.data.year
+        && getAfter(/databases/$(database)/documents/annual_bk_reports/$(request.resource.data.lastReportId)).data.version == request.resource.data.version
+        && getAfter(/databases/$(database)/documents/annual_bk_reports/$(request.resource.data.lastReportId)).data.publishedAt == request.time;
+      allow delete: if false;
+    }
+    match /annual_bk_reports/{reportId} {
+      allow read: if isGuruBK();
+      allow create: if isGuruBK()
+        && request.resource.data.keys().hasOnly(['schemaVersion','year','version','form','snapshot','appendixChunks','appendixRows','publishedBy','publishedAt'])
+        && request.resource.data.schemaVersion == 1
+        && validAnnualReportForm(request.resource.data.form)
+        && request.resource.data.year == request.resource.data.form.year
+        && request.resource.data.snapshot is map
+        && request.resource.data.snapshot.keys().hasOnly(['schemaVersion','year','start','end','generatedAt','inProgress','summary','monthly','breakdowns','assessments','warnings','methodology'])
+        && request.resource.data.snapshot.year == request.resource.data.year
+        && request.resource.data.snapshot.start == request.resource.data.form.start
+        && request.resource.data.snapshot.end == request.resource.data.form.end
+        && request.resource.data.snapshot.summary is map
+        && request.resource.data.appendixChunks is int && request.resource.data.appendixChunks >= 0 && request.resource.data.appendixChunks <= 400
+        && request.resource.data.appendixRows is int && request.resource.data.appendixRows >= 0 && request.resource.data.appendixRows <= 80000
+        && request.resource.data.publishedBy == request.auth.uid
+        && request.resource.data.publishedAt == request.time
+        && getAfter(/databases/$(database)/documents/annual_report_sequences/$(request.resource.data.year.split('/')[0])).data.version == request.resource.data.version
+        && getAfter(/databases/$(database)/documents/annual_report_sequences/$(request.resource.data.year.split('/')[0])).data.lastReportId == reportId;
+      allow update, delete: if false;
+      match /appendix/{chunkId} {
+        allow read: if isGuruBK();
+        allow create: if isGuruBK()
+          && request.resource.data.keys().hasOnly(['index','rows'])
+          && request.resource.data.index is int && request.resource.data.index >= 0
+          && request.resource.data.rows is list && request.resource.data.rows.size() > 0 && request.resource.data.rows.size() <= 200
+          && request.resource.data.index < getAfter(/databases/$(database)/documents/annual_bk_reports/$(reportId)).data.appendixChunks
+          && getAfter(/databases/$(database)/documents/annual_bk_reports/$(reportId)).data.publishedBy == request.auth.uid
+          && getAfter(/databases/$(database)/documents/annual_bk_reports/$(reportId)).data.publishedAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    // Default: tolak semua akses yang tidak eksplisit diizinkan di atas
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

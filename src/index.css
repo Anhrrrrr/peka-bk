@@ -1,0 +1,121 @@
+@import "tailwindcss";
+
+@theme {
+  /* === PEKA Design Tokens === */
+
+  /* Warna utama - navy, kesan tepercaya & profesional */
+  --color-navy-950: #0B1E3D;
+  --color-navy-900: #14335E;
+  --color-navy-800: #1B4275;
+  --color-navy-700: #23528F;
+  --color-navy-600: #2C5FA8;
+  --color-navy-500: #3E74C2;
+  --color-navy-100: #E4ECF7;
+  --color-navy-50:  #EEF3FB;
+
+  /* Warna aksen - amber keemasan, bukan kuning generik */
+  --color-amber-700: #A8691C;
+  --color-amber-600: #C97F1E;
+  --color-amber-500: #F2A93C;
+  --color-amber-400: #F5BC63;
+  --color-amber-100: #FCEACB;
+  --color-amber-50:  #FDF4E3;
+
+  /* Latar & netral - krem hangat, bukan putih polos */
+  --color-cream-100: #FBF9F4;
+  --color-cream-200: #F5F1E7;
+  --color-ink-900: #1A2333;
+  --color-ink-700: #384258;
+  --color-ink-500: #5B6B82;
+  --color-ink-300: #9AA6B8;
+  --color-ink-200: #D9DFE8;
+  --color-ink-100: #EDF0F4;
+
+  /* Status */
+  --color-red-600: #C4453F;
+  --color-red-100: #FBE4E2;
+  --color-green-600: #3F9B6B;
+  --color-green-100: #E1F3E9;
+
+  /* Tipografi */
+  --font-display: "Sora", "system-ui", sans-serif;
+  --font-body: "Plus Jakarta Sans", "system-ui", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --radius-card: 14px;
+  --radius-pill: 999px;
+}
+
+@font-face {
+  font-family: "Sora";
+  src: local("Sora");
+  font-display: swap;
+}
+
+html, body {
+  font-family: var(--font-body);
+  background-color: var(--color-cream-100);
+  color: var(--color-ink-900);
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background-image:
+    radial-gradient(circle at 78% 8%, rgba(242, 169, 60, 0.09), transparent 24rem),
+    linear-gradient(rgba(20, 51, 94, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(20, 51, 94, 0.025) 1px, transparent 1px);
+  background-size: auto, 28px 28px, 28px 28px;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-display);
+}
+
+code, .font-mono {
+  font-family: var(--font-mono);
+}
+
+/* Motif "pulse" - elemen khas PEKA (peka = tanggap/waspada) */
+@keyframes peka-pulse {
+  0% { transform: scale(1); opacity: 0.55; }
+  70% { transform: scale(2.4); opacity: 0; }
+  100% { transform: scale(2.4); opacity: 0; }
+}
+
+.peka-pulse-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 1.5px solid currentColor;
+  animation: peka-pulse 2.4s cubic-bezier(0.2, 0.6, 0.4, 1) infinite;
+}
+
+.peka-sidebar-grid {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.peka-page-enter {
+  animation: peka-page-enter 360ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes peka-page-enter {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+::selection {
+  background-color: var(--color-amber-400);
+  color: var(--color-navy-950);
+}

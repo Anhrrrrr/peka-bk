@@ -1,0 +1,55 @@
+{
+  "id": "/",
+  "name": "PEKA — Pelayanan Konseling Aktif",
+  "short_name": "PEKA",
+  "description": "Sistem layanan Bimbingan dan Konseling di sekolah.",
+  "lang": "id-ID",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#FBF9F4",
+  "theme_color": "#0B1E3D",
+  "categories": ["education", "productivity"],
+  "icons": [
+    {
+      "src": "/pwa/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Ruang Siswa",
+      "short_name": "Ruang Siswa",
+      "url": "/untuk-siswa",
+      "icons": [{ "src": "/pwa/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Room Asesmen",
+      "short_name": "Asesmen",
+      "url": "/room",
+      "icons": [{ "src": "/pwa/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Portal Guru BK",
+      "short_name": "Guru BK",
+      "url": "/login",
+      "icons": [{ "src": "/pwa/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}
