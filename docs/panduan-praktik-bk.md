@@ -27,6 +27,22 @@ Catatan lengkap kasus dan konseling tersedia untuk guru BK. Untuk koordinasi den
 
 **Hasil yang diharapkan.** Laporan tampil dengan status **Menunggu Guru BK** sebelum diverifikasi. Setelah kasus disimpan, status berubah menjadi **Sudah diproses** dan guru BK dapat melihat kasus tersebut. Total poin siswa tetap sama karena latihan menggunakan nilai nol.
 
+## Latihan tambahan — pratinjau impor CSV
+
+Guru BK dapat mengecek format data impor melalui pratinjau sebelum menyimpan perubahan. Gunakan proyek Firebase uji dengan data sintetis.
+
+1. Salin blok berikut ke penyunting teks biasa. Simpan sebagai `siswa-simulasi.csv` dengan pengodean UTF-8. Pertahankan koma sebagai pemisah dan pertahankan nol di awal nomor contoh.
+
+   ```csv
+   Nama,NISN,Kelas,JK
+   Siswa Impor Fiktif A,0000000001,X-A,L
+   Siswa Impor Fiktif B,0000000002,X-B,P
+   ```
+
+2. Masuk sebagai **Guru BK**, lalu buka **Data Siswa → Import Data Siswa** dan pilih berkas tersebut.
+3. Cocokkan pratinjau dengan CSV. Dua baris harus terbaca dengan nama, kelas, dan NISN yang sama seperti pada contoh. Pada proyek uji yang baru dan kosong, pratinjau menunjukkan **2** siswa baru dan **0** data lama diperbarui.
+4. Akhiri latihan setelah memeriksa pratinjau. Klik **Pilih File Lain** untuk mengosongkan pratinjau. Tahap pratinjau membaca data yang sudah ada dan belum menulis baris impor ke database.
+
 ## Gunakan catatan untuk merencanakan dukungan
 
 Tulis waktu, tempat, dan kejadian yang dapat diverifikasi. Sisakan ruang untuk mendengar penjelasan siswa saat menyusun tindak lanjut. Gunakan hasil rekap sebagai bahan diskusi untuk memilih dukungan kelas, misalnya menyepakati cara meminta izin atau melatih penyusunan jadwal belajar. Periksa kembali minggu berikutnya apakah tindakan yang disepakati telah dilakukan dan dukungan apa yang masih dibutuhkan.
